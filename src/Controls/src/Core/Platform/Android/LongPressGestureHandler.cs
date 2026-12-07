@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Android.Views;
 using Microsoft.Maui.Graphics;
+using AView = Android.Views.View;
 
 namespace Microsoft.Maui.Controls.Platform
 {
@@ -11,6 +12,7 @@ namespace Microsoft.Maui.Controls.Platform
 	{
 		readonly Func<IViewHandler> _handlerGetter;
 		readonly Func<View> _viewGetter;
+		bool _cancelButtonClickOnRelease;
 
 		public LongPressGestureHandler(Func<IViewHandler> handlerGetter, Func<View> viewGetter)
 		{
@@ -24,13 +26,36 @@ namespace Microsoft.Maui.Controls.Platform
 		public bool HasAnyGestures()
 		{
 			var view = _viewGetter();
-			return view?.GestureRecognizersOrEmpty.OfType<LongPressGestureRecognizer>().Any() ?? false;
+			return view?.GestureRecognizers.OfType<LongPressGestureRecognizer>().Any() ?? false;
 		}
 
 		public IEnumerable<LongPressGestureRecognizer> LongPressGestureRecognizers()
 		{
 			var view = _viewGetter();
-			return view?.GestureRecognizersOrEmpty.OfType<LongPressGestureRecognizer>() ?? Enumerable.Empty<LongPressGestureRecognizer>();
+			return view?.GestureRecognizers.OfType<LongPressGestureRecognizer>() ?? Enumerable.Empty<LongPressGestureRecognizer>();
+		}
+
+		internal bool HasPendingButtonClickCancellation => _cancelButtonClickOnRelease;
+
+		internal void UpdatePendingButtonClick(MotionEvent e)
+		{
+			if (!_cancelButtonClickOnRelease ||
+				e.ActionMasked is not (MotionEventActions.Down or MotionEventActions.Up or MotionEventActions.Cancel))
+			{
+				return;
+			}
+
+			_cancelButtonClickOnRelease = false;
+			if (e.ActionMasked == MotionEventActions.Up && _handlerGetter()?.PlatformView is AView platformView)
+			{
+				// Cancel the native click at release so pressed feedback stays visible during the hold.
+				using var cancelEvent = MotionEvent.Obtain(e);
+				if (cancelEvent is not null)
+				{
+					cancelEvent.Action = MotionEventActions.Cancel;
+					platformView.OnTouchEvent(cancelEvent);
+				}
+			}
 		}
 
 		public void OnLongPress(MotionEvent e)
@@ -40,6 +65,8 @@ namespace Microsoft.Maui.Controls.Platform
 				return;
 
 			var handler = _handlerGetter();
+			_cancelButtonClickOnRelease = view is IButton && HasAnyGestures();
+
 			var originPoint = new Point(e.GetX(), e.GetY());
 			Func<IElement, Point?> getPosition = (relativeTo) => CalculatePosition(relativeTo, originPoint, handler);
 
