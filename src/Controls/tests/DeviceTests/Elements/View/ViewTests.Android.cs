@@ -744,12 +744,262 @@ namespace Microsoft.Maui.DeviceTests
 					handlers.AddHandler<Layout, LayoutHandler>();
 					handlers.AddHandler<Button, ButtonHandler>();
 					handlers.AddHandler<ImageButton, ImageButtonHandler>();
+					handlers.AddHandler<Label, LabelHandler>();
+					handlers.AddHandler<CheckBox, CheckBoxHandler>();
+					handlers.AddHandler<Image, ImageHandler>();
 #pragma warning disable CS0618 // TableView and ViewCell are obsolete compatibility controls
 					handlers.AddHandler<TableView, TableViewRenderer>();
 					handlers.AddHandler<ViewCell, ViewCellRenderer>();
 #pragma warning restore CS0618
 				});
 			});
+
+		[Theory]
+		[InlineData("ContentView")]
+		[InlineData("Label")]
+		[InlineData("CheckBox")]
+		public async Task IsFocusedIsCurrentInNonTextFocusListeners(string control)
+		{
+			EnsureFocusHandlersCreated();
+
+			await InvokeOnMainThreadAsync(async () =>
+			{
+				Microsoft.Maui.Controls.View view = control switch
+				{
+					"ContentView" => new ContentView { HeightRequest = 50 },
+					"Label" => new Label { Text = "Label" },
+					"CheckBox" => new CheckBox(),
+					_ => throw new ArgumentOutOfRangeException(nameof(control))
+				};
+				var other = new ContentView { HeightRequest = 50 };
+				var layout = new VerticalStackLayout { view, other };
+
+				await CreateHandlerAndAddToWindow<LayoutHandler>(layout, async _ =>
+				{
+					var platformView = MakeFocusable(view);
+					var otherPlatformView = MakeFocusable(other);
+					var seen = new List<(bool HasFocus, bool IsFocused)>();
+					platformView.FocusChange += (_, e) => seen.Add((e.HasFocus, view.IsFocused));
+
+					Assert.True(platformView.RequestFocus());
+					await AssertHelpers.AssertEventually(() => view.IsFocused);
+					Assert.True(otherPlatformView.RequestFocus());
+					await AssertHelpers.AssertEventually(() => !view.IsFocused);
+
+					Assert.Equal(new[] { (true, true), (false, false) }, seen);
+
+					((IElementHandler)view.Handler!).DisconnectHandler();
+					Assert.True(platformView.RequestFocus());
+					Assert.False(view.IsFocused);
+				});
+			});
+		}
+
+		[Fact]
+		public async Task FocusedHandlerCanTransferNativeFocus()
+		{
+			EnsureFocusHandlersCreated();
+
+			await InvokeOnMainThreadAsync(async () =>
+			{
+				var label = new Label { Text = "Label" };
+				var other = new ContentView { HeightRequest = 50 };
+				var layout = new VerticalStackLayout { label, other };
+
+				await CreateHandlerAndAddToWindow<LayoutHandler>(layout, _ =>
+				{
+					var platformLabel = MakeFocusable(label);
+					var platformOther = MakeFocusable(other);
+					Assert.True(platformOther.RequestFocus());
+
+					var events = new List<bool>();
+					label.Focused += (_, _) =>
+					{
+						events.Add(true);
+						Assert.True(platformOther.RequestFocus());
+					};
+					label.Unfocused += (_, _) => events.Add(false);
+
+					platformLabel.RequestFocus();
+
+					Assert.True(platformOther.IsFocused);
+					Assert.True(other.IsFocused);
+					Assert.False(platformLabel.IsFocused);
+					Assert.False(label.IsFocused);
+					Assert.Equal(new[] { true, false }, events);
+					return Task.CompletedTask;
+				});
+			});
+		}
+
+		[Fact]
+		public async Task UnfocusedHandlerCanTransferNativeFocusDuringWindowNotification()
+		{
+			EnsureFocusHandlersCreated();
+
+			await InvokeOnMainThreadAsync(async () =>
+			{
+				var checkBox = new CheckBox();
+				var other = new ContentView { HeightRequest = 50 };
+				var layout = new VerticalStackLayout { checkBox, other };
+
+				await CreateHandlerAndAddToWindow<LayoutHandler>(layout, async layoutHandler =>
+				{
+					var platformCheckBox = MakeFocusable(checkBox);
+					var platformOther = MakeFocusable(other);
+					var originalListener = platformCheckBox.OnFocusChangeListener;
+					using var appListener = new RecordingFocusListener();
+					var transferred = false;
+					EventHandler<FocusEventArgs> onUnfocused = (_, _) => transferred = platformCheckBox.RequestFocus();
+					platformCheckBox.OnFocusChangeListener = appListener;
+					try
+					{
+						Assert.True(platformCheckBox.RequestFocus());
+						Assert.True(checkBox.IsFocused);
+						checkBox.Unfocused += onUnfocused;
+						try
+						{
+							platformOther.RequestFocus();
+						}
+						finally
+						{
+							checkBox.Unfocused -= onUnfocused;
+						}
+
+						Assert.True(transferred);
+						Assert.True(platformCheckBox.IsFocused);
+						Assert.True(checkBox.IsFocused);
+						Assert.False(platformOther.IsFocused);
+						Assert.False(other.IsFocused);
+
+						// Remove natively so only the window observer can clear MAUI focus.
+						layoutHandler.PlatformView.RemoveView(platformCheckBox);
+						await AssertHelpers.AssertEventually(() => !checkBox.IsFocused,
+							message: "Removing the CheckBox after it regained native focus did not clear IsFocused.");
+						Assert.Same(appListener, platformCheckBox.OnFocusChangeListener);
+					}
+					finally
+					{
+						platformCheckBox.OnFocusChangeListener = originalListener;
+					}
+				});
+			});
+		}
+
+		[Theory]
+		[InlineData(null)]
+		[InlineData(true)]
+		[InlineData(false)]
+		public async Task BareControlInDialogRaisesFocusEvents(bool? listenerBeforeConnect)
+		{
+			await InvokeOnMainThreadAsync(async () =>
+			{
+				var label = new Label { Text = "Bare control" };
+				var events = new List<bool>();
+				label.Focused += (_, _) => events.Add(true);
+				label.Unfocused += (_, _) => events.Add(false);
+				using var listener = listenerBeforeConnect.HasValue ? new RecordingFocusListener() : null;
+				using var nativeLabel = listener is not null ? new AppCompatTextView(MauiContext.Context!) : null;
+				LabelHandler handler;
+				if (nativeLabel is not null)
+				{
+					nativeLabel.Focusable = true;
+					if (listenerBeforeConnect == true)
+						nativeLabel.OnFocusChangeListener = listener;
+
+					handler = new NativeHostedLabelHandler(nativeLabel, LabelHandler.Mapper, null, null);
+					handler.SetMauiContext(MauiContext);
+					handler.SetVirtualView(label);
+
+					if (listenerBeforeConnect == false)
+					{
+						Assert.NotNull(nativeLabel.OnFocusChangeListener);
+						nativeLabel.OnFocusChangeListener = listener;
+					}
+					nativeLabel.Focusable = false;
+				}
+				else
+				{
+					handler = CreateHandler<LabelHandler>(label);
+				}
+
+				var platformView = handler.PlatformView;
+				using var host = new global::Android.Widget.LinearLayout(platformView.Context!);
+				using var other = new global::Android.Widget.Button(platformView.Context!)
+				{
+					Text = "Other",
+					FocusableInTouchMode = true
+				};
+				using var dialog = new global::Android.App.Dialog(platformView.Context!.GetActivity()!);
+				host.AddView(other);
+				host.AddView(platformView);
+				dialog.SetContentView(host);
+
+				try
+				{
+					dialog.Show();
+					await host.WaitForLayoutOrNonZeroSize();
+					Assert.True(other.RequestFocus());
+					MakeFocusable(label);
+					Assert.True(platformView.RequestFocus());
+					Assert.True(platformView.IsFocused);
+					await AssertHelpers.AssertEventually(() => label.IsFocused,
+						message: "Native focus in a dialog without a MAUI layout did not reach IsFocused.");
+
+					Assert.True(other.RequestFocus());
+					await AssertHelpers.AssertEventually(() => !label.IsFocused);
+					Assert.Equal(new[] { true, false }, events);
+					if (listener is not null)
+					{
+						Assert.Equal(new[] { true, false }, listener.Changes);
+						Assert.Same(listener, platformView.OnFocusChangeListener);
+					}
+
+					Assert.True(platformView.RequestFocus());
+					Assert.True(label.IsFocused);
+					host.RemoveView(platformView);
+					await AssertHelpers.AssertEventually(() => !label.IsFocused,
+						message: "Removing the focused bare control did not raise Unfocused.");
+					Assert.Equal(new[] { true, false, true, false }, events);
+				}
+				finally
+				{
+					dialog.Dismiss();
+					host.RemoveAllViews();
+					((IElementHandler)handler).DisconnectHandler();
+				}
+
+				if (listener is not null)
+					Assert.Same(listener, platformView.OnFocusChangeListener);
+			});
+		}
+
+		[Fact]
+		public async Task NonFocusableImageUsesWindowFocusTracking()
+		{
+			EnsureFocusHandlersCreated();
+
+			await InvokeOnMainThreadAsync(async () =>
+			{
+				var image = new Image { HeightRequest = 50, WidthRequest = 50 };
+				var other = new ContentView { HeightRequest = 50 };
+				var layout = new VerticalStackLayout { image, other };
+
+				await CreateHandlerAndAddToWindow<LayoutHandler>(layout, _ =>
+				{
+					var platformImage = image.ToPlatform();
+					Assert.False(platformImage.Focusable);
+					Assert.Null(platformImage.OnFocusChangeListener);
+
+					var platformOther = MakeFocusable(other);
+					Assert.True(platformOther.RequestFocus());
+					Assert.True(MakeFocusable(image).RequestFocus());
+					Assert.True(image.IsFocused);
+					Assert.True(platformOther.RequestFocus());
+					Assert.False(image.IsFocused);
+				});
+			});
+		}
 
 		static global::Android.Views.View MakeFocusable(IView view)
 		{
