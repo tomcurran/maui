@@ -1,6 +1,7 @@
 ﻿using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using CoreGraphics;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Controls.Platform;
@@ -8,6 +9,7 @@ using Microsoft.Maui.DeviceTests.Stubs;
 using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Handlers;
 using Microsoft.Maui.Hosting;
+using Microsoft.Maui.Platform;
 using Microsoft.Maui.TestUtils.DeviceTests.Runners;
 using UIKit;
 using Xunit;
@@ -28,6 +30,145 @@ namespace Microsoft.Maui.DeviceTests
 				var handler = CreateHandler<LabelHandler>(label);
 				Assert.True(handler.PlatformView.UserInteractionEnabled);
 			});
+		}
+
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public async Task ReadOnlyEntryOnlyReceivesTouchesWithGesture(bool gestureAddedBeforeHandler)
+		{
+			var entry = new Entry { IsReadOnly = true };
+			var tap = new TapGestureRecognizer();
+			if (gestureAddedBeforeHandler)
+				entry.GestureRecognizers.Add(tap);
+
+			await InvokeOnMainThreadAsync(() =>
+			{
+				var handler = CreateHandler<EntryHandler>(entry);
+				Assert.Equal(gestureAddedBeforeHandler, handler.PlatformView.UserInteractionEnabled);
+
+				if (!gestureAddedBeforeHandler)
+				{
+					entry.GestureRecognizers.Add(tap);
+					Assert.True(handler.PlatformView.UserInteractionEnabled);
+				}
+
+				Assert.False(handler.PlatformView.BecomeFirstResponder());
+
+				entry.InputTransparent = true;
+				Assert.False(handler.PlatformView.UserInteractionEnabled);
+
+				entry.InputTransparent = false;
+				Assert.True(handler.PlatformView.UserInteractionEnabled);
+
+				entry.GestureRecognizers.Remove(tap);
+				Assert.False(handler.PlatformView.UserInteractionEnabled);
+			});
+		}
+
+		[Fact]
+		public async Task WrappedEntryUpdatesReadOnlyHitTesting()
+		{
+			var entry = new Entry();
+
+			await InvokeOnMainThreadAsync(() =>
+			{
+				var handler = CreateHandler<EntryHandler>(entry);
+				handler.HasContainer = true;
+
+				entry.IsReadOnly = true;
+				Assert.False(handler.ContainerView.UserInteractionEnabled);
+
+				var tap = new TapGestureRecognizer();
+				entry.GestureRecognizers.Add(tap);
+				Assert.True(handler.ContainerView.UserInteractionEnabled);
+
+				entry.GestureRecognizers.Remove(tap);
+				Assert.False(handler.ContainerView.UserInteractionEnabled);
+			});
+		}
+
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public async Task DisabledReadOnlyEntryWithGesturePassesTouchesToSibling(bool wrapped)
+		{
+			var entry = new Entry { IsReadOnly = true, IsEnabled = false };
+			entry.GestureRecognizers.Add(new TapGestureRecognizer());
+
+			await InvokeOnMainThreadAsync(async () =>
+			{
+				var handler = CreateHandler<EntryHandler>(entry);
+				handler.HasContainer = wrapped;
+				if (wrapped)
+					handler.UpdateValue(nameof(IView.InputTransparent));
+				UIView foreground = handler.ContainerView is { } container ? container : handler.PlatformView;
+				var bounds = new CGRect(0, 0, 100, 40);
+				var point = new CGPoint(50, 20);
+
+				using var root = new UIView(bounds);
+				using var sibling = new UIView(bounds);
+				root.AddSubview(sibling);
+				root.AddSubview(foreground);
+
+				await root.AttachAndRun(() =>
+				{
+					foreground.Frame = bounds;
+					handler.PlatformView.Frame = bounds;
+
+					Assert.False(handler.PlatformView.UserInteractionEnabled);
+					if (wrapped)
+						Assert.False(handler.ContainerView.UserInteractionEnabled);
+					Assert.Same(sibling, root.HitTest(point, null));
+
+					entry.IsEnabled = true;
+					Assert.True(handler.PlatformView.UserInteractionEnabled);
+					if (wrapped)
+						Assert.True(handler.ContainerView.UserInteractionEnabled);
+					var hit = root.HitTest(point, null);
+					Assert.NotNull(hit);
+					Assert.True(hit == foreground || hit.IsDescendantOfView(foreground));
+
+					entry.IsEnabled = false;
+					Assert.False(handler.PlatformView.UserInteractionEnabled);
+					if (wrapped)
+						Assert.False(handler.ContainerView.UserInteractionEnabled);
+					Assert.Same(sibling, root.HitTest(point, null));
+				});
+			});
+		}
+
+		[Fact]
+		public async Task PlainTextFieldRemainsReadOnlyWhenInputTransparencyChanges()
+		{
+			var entry = new Entry { IsReadOnly = true, InputTransparent = true };
+
+			await InvokeOnMainThreadAsync(() =>
+			{
+				var handler = CreateHandler<PlainTextFieldHandler>(entry);
+				Assert.False(handler.PlatformView.UserInteractionEnabled);
+
+				entry.InputTransparent = false;
+				handler.UpdateValue(nameof(IView.InputTransparent));
+
+				Assert.False(handler.PlatformView.UserInteractionEnabled);
+			});
+		}
+
+		class PlainTextFieldHandler : ViewHandler<Entry, UITextField>
+		{
+			static readonly IPropertyMapper<Entry, PlainTextFieldHandler> Mapper =
+				new PropertyMapper<Entry, PlainTextFieldHandler>(ViewHandler.ViewMapper)
+				{
+					[nameof(Entry.IsReadOnly)] = (handler, entry) =>
+						handler.PlatformView.UpdateIsReadOnly(entry)
+				};
+
+			public PlainTextFieldHandler() : base(Mapper)
+			{
+			}
+
+			protected override UITextField CreatePlatformView() => new UITextField();
 		}
 
 #if MACCATALYST

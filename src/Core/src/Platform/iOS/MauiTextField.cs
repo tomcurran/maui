@@ -24,17 +24,19 @@ namespace Microsoft.Maui.Platform
 		{
 		}
 
+		internal bool IsReadOnly { get; set; }
+
+		internal bool HasMauiGestures { get; set; }
+
+		internal bool IsEntryInteractionEnabled(IEntry entry) =>
+			!entry.InputTransparent && (!entry.IsReadOnly || (entry.IsEnabled && HasMauiGestures));
+
+		public override bool CanBecomeFirstResponder => !IsReadOnly && base.CanBecomeFirstResponder;
+
 		public override void WillMoveToWindow(UIWindow? window)
 		{
 			base.WillMoveToWindow(window);
 		}
-
-		/// <inheritdoc/>
-		/// <remarks>Adds the items of the context flyout of the text input, or of one of its parents, to the edit menu.</remarks>
-		[System.Runtime.Versioning.SupportedOSPlatform("ios16.0")]
-		[System.Runtime.Versioning.SupportedOSPlatform("maccatalyst16.0")]
-		public override UIMenu? GetEditMenu(UITextRange textRange, UIMenuElement[] suggestedActions) =>
-			ContextFlyoutEditMenu.AddItems(this, base.GetEditMenu(textRange, suggestedActions), suggestedActions);
 
 		public override void LayoutSubviews()
 		{

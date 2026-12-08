@@ -8,6 +8,7 @@ using Microsoft.Maui.DeviceTests.Stubs;
 using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Handlers;
 using Microsoft.Maui.Hosting;
+using Microsoft.Maui.Platform;
 using ObjCRuntime;
 using UIKit;
 using Xunit;
@@ -635,6 +636,11 @@ namespace Microsoft.Maui.DeviceTests
 				ReturnType = ReturnType.Next,
 			};
 
+			var readOnlyEntry = new EntryStub
+			{
+				IsReadOnly = true
+			};
+
 			var editor1 = new EditorStub
 			{
 				IsReadOnly = true
@@ -645,6 +651,7 @@ namespace Microsoft.Maui.DeviceTests
 			var vsl = new VerticalStackLayoutStub
 			{
 				entry1,
+				readOnlyEntry,
 				editor1,
 				editor2
 			};
@@ -777,6 +784,51 @@ namespace Microsoft.Maui.DeviceTests
 
 				textField.InsertText("x");
 				Assert.Equal(3, GetCursorStartPosition(handler));
+			});
+		}
+
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public async Task ReadOnlyEntryWithoutGesturesPassesThroughTouches(bool inputTransparent)
+		{
+			var entry = new EntryStub
+			{
+				IsReadOnly = true,
+				InputTransparent = inputTransparent
+			};
+
+			await AttachAndRun(entry, handler =>
+			{
+				Assert.False(handler.PlatformView.UserInteractionEnabled);
+				handler.PlatformView.ShouldBeginEditing += _ => true;
+				Assert.False(handler.PlatformView.BecomeFirstResponder());
+
+				if (inputTransparent)
+					return;
+
+				entry.IsReadOnly = false;
+				handler.UpdateValue(nameof(IEntry.IsReadOnly));
+				Assert.True(handler.PlatformView.BecomeFirstResponder());
+
+				entry.IsReadOnly = true;
+				handler.UpdateValue(nameof(IEntry.IsReadOnly));
+				Assert.False(handler.PlatformView.IsFirstResponder);
+				Assert.False(handler.PlatformView.UserInteractionEnabled);
+				Assert.False(handler.PlatformView.BecomeFirstResponder());
+			});
+		}
+
+		[Fact]
+		public async Task StandaloneReadOnlyTextFieldDoesNotBeginEditing()
+		{
+			await InvokeOnMainThreadAsync(() =>
+			{
+				using var textField = new MauiTextField();
+				textField.UpdateIsReadOnly(new EntryStub { IsReadOnly = true });
+
+				Assert.False(textField.UserInteractionEnabled);
+				Assert.False(textField.CanBecomeFirstResponder);
 			});
 		}
 
@@ -913,7 +965,7 @@ namespace Microsoft.Maui.DeviceTests
 			GetNativeEntry(entryHandler).SpellCheckingType == UITextSpellCheckingType.Yes;
 
 		bool GetNativeIsReadOnly(EntryHandler entryHandler) =>
-			!GetNativeEntry(entryHandler).UserInteractionEnabled;
+			entryHandler.PlatformView.IsReadOnly;
 
 		bool GetNativeIsNumericKeyboard(EntryHandler entryHandler) =>
 			GetNativeEntry(entryHandler).KeyboardType == UIKeyboardType.DecimalPad;
