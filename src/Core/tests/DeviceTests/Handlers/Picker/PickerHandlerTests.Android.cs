@@ -17,6 +17,53 @@ namespace Microsoft.Maui.DeviceTests
 {
 	public partial class PickerHandlerTests
 	{
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public Task NativeDialogReselectionRestoresClearButtonForNonNotifyingPicker(bool material) => InvokeOnMainThreadAsync(async () =>
+		{
+			var picker = new ClearablePickerStub { Items = ["One", "Two"], SelectedIndex = 1 };
+			IViewHandler handler = material ? CreateHandler<PickerHandler2>(picker) : CreateHandler<TestDialogPickerHandler>(picker);
+			try
+			{
+				await ((View)handler.PlatformView).AttachAndRun(async () =>
+				{
+					picker.IsOpen = true;
+					handler.UpdateValue(nameof(IPicker.IsOpen));
+					var dialog = handler is PickerHandler2 materialHandler
+						? materialHandler.PickerDialog
+						: ((TestDialogPickerHandler)handler).Dialog;
+					Assert.NotNull(dialog);
+					AndroidX.AppCompat.Widget.AppCompatEditText field = handler is PickerHandler2 materialPickerHandler
+						? materialPickerHandler.PlatformView.Picker
+						: ((TestDialogPickerHandler)handler).PlatformView;
+					dialog.GetButton((int)DialogButtonType.Neutral).PerformClick();
+					Assert.Equal(-1, picker.SelectedIndex);
+					Assert.Null(field.GetCompoundDrawablesRelative()[2]);
+					Assert.True(dialog.IsShowing);
+
+					var list = dialog.ListView;
+					await AssertHelpers.AssertEventually(() => list.ChildCount > 0);
+					Assert.True(list.PerformItemClick(list.GetChildAt(0), 0, list.Adapter.GetItemId(0)));
+
+					Assert.Equal(0, picker.SelectedIndex);
+					Assert.Equal("One", field.Text);
+					Assert.NotNull(field.GetCompoundDrawablesRelative()[2]);
+				});
+			}
+			finally
+			{
+				handler.DisconnectHandler();
+			}
+		});
+
+		sealed class TestDialogPickerHandler : PickerHandler
+		{
+			public TestDialogPickerHandler() { }
+
+			public AndroidX.AppCompat.App.AlertDialog Dialog => _dialog;
+		}
+
 		[Fact]
 		public Task WrappedMaterialMapperDoesNotRecurse() => InvokeOnMainThreadAsync(() =>
 		{
@@ -70,6 +117,52 @@ namespace Microsoft.Maui.DeviceTests
 				});
 			});
 		}
+
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public Task NativeMenuReselectionRestoresClearButtonForNonNotifyingPicker(bool material) => InvokeOnMainThreadAsync(async () =>
+		{
+			var picker = new ClearablePickerStub
+			{
+				Items = ["One", "Two"],
+				SelectedIndex = 1,
+				PresentationMode = PickerPresentationMode.Menu
+			};
+			IViewHandler handler = material ? CreateHandler<PickerHandler2>(picker) : CreateHandler(picker);
+			try
+			{
+				var platformView = (View)handler.PlatformView;
+				AndroidX.AppCompat.Widget.AppCompatEditText field = handler is PickerHandler2 materialHandler
+					? materialHandler.PlatformView.Picker
+					: ((PickerHandler)handler).PlatformView;
+				await platformView.AttachAndRun(async () =>
+				{
+					Assert.NotNull(field.GetCompoundDrawablesRelative()[2]);
+					Assert.True(picker.ClearSelection());
+					Assert.Equal(-1, picker.SelectedIndex);
+					Assert.Null(field.GetCompoundDrawablesRelative()[2]);
+
+					picker.IsOpen = true;
+					handler.UpdateValue(nameof(IPicker.IsOpen));
+					var popup = handler is PickerHandler2 materialPickerHandler
+						? materialPickerHandler.MenuPopup
+						: ((PickerHandler)handler).MenuPopup;
+					Assert.NotNull(popup);
+					await AssertHelpers.AssertEventually(() => popup.IsShowing);
+					popup.OnItemClick(null, null, 0, 0);
+
+					Assert.Equal(0, picker.SelectedIndex);
+					Assert.Equal("One", field.Text);
+					Assert.NotNull(field.GetCompoundDrawablesRelative()[2]);
+					Assert.False(picker.IsOpen);
+				});
+			}
+			finally
+			{
+				handler.DisconnectHandler();
+			}
+		});
 
 		[Theory]
 		[InlineData(false)]
